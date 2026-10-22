@@ -16,7 +16,7 @@
 
     - name: Install essential security packages
       apt:
-        name: [ufw, fail2ban, unattended-upgrades, sudo, lynis]
+        name: [ufw, unattended-upgrades, sudo, lynis]
         state: present
 
     - name: Ensure unattended-upgrades is running
@@ -97,23 +97,6 @@
       set_fact:
         ansible_port: "{{ ssh_port }}"
 
-    # --- FAIL2BAN ---
-    - name: Configure Fail2Ban (Systemd Backend)
-      copy:
-        dest: /etc/fail2ban/jail.local
-        content: |
-          [DEFAULT]
-          backend = systemd
-          bantime = 1h
-          maxretry = 3
-          banaction = ufw
-
-          [sshd]
-          enabled = true
-          port = {{ ssh_port }}
-          mode = aggressive
-      notify: Restart Fail2Ban
-
     # --- Finish and cleanup ---
     - name: Remove temporary Port 22 rule from UFW
       ufw:
@@ -135,9 +118,4 @@
     - name: Restart SSH
       service:
         name: ssh
-        state: restarted
-
-    - name: Restart Fail2Ban
-      service:
-        name: fail2ban
         state: restarted

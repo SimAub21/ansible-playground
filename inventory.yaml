@@ -21,7 +21,7 @@ all:
           ansible_host: 10.0.1.15
           ansible_user: root
         proxmoxbackupserver:
-          ansibel_host: 10.0.1.35
+          ansible_host: 10.0.1.35
           ansible_user: root
         
     debian_lxc_prod:
@@ -31,9 +31,6 @@ all:
           ansible_user: root
         pihole:
           ansible_host: 10.0.1.12
-          ansible_user: root
-        wireguard:
-          ansible_host: 192.168.178.75
           ansible_user: root
 
     docker_server:

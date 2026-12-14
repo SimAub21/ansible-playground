@@ -1,0 +1,125 @@
+---
+- name: Change SSH port
+  hosts: docker-prod-2
+  become: true
+  gather_facts: false
+  vars:
+    new_ssh_port: 222
+    old_ssh_port: 22
+    keep_old_port_in_ufw: true
+    # Automatically accept and save new host keys (e.g. [host]:222 after port change)
+    # into ~/.ssh/known_hosts, while still rejecting changed/mismatched keys.
+    ansible_ssh_common_args: "-o StrictHostKeyChecking=accept-new"
+
+  tasks:
+    # Detect whether the host already listens on new_ssh_port or still on old_ssh_port,
+    # so the playbook works on the first run even if inventory.yaml already has the new port.
+    - name: Check if SSH is already reachable on the new port
+      ansible.builtin.wait_for:
+        host: "{{ ansible_host | default(inventory_hostname) }}"
+        port: "{{ new_ssh_port | int }}"
+        search_regex: OpenSSH
+        timeout: 3
+      delegate_to: localhost
+      become: false
+      register: new_port_check
+      failed_when: false
+
+    - name: Select active SSH port for initial connection
+      ansible.builtin.set_fact:
+        ansible_port: "{{ (new_ssh_port | int) if (new_port_check.state | default('') == 'started') else (old_ssh_port | int) }}"
+
+    - name: Show detected initial SSH port
+      ansible.builtin.debug:
+        msg: "Connecting initially via port {{ ansible_port }}"
+
+    - name: Gather facts
+      ansible.builtin.setup:
+
+    # --- FIREWALL (UFW, only if installed) ---
+    - name: Check if UFW is installed
+      ansible.builtin.stat:
+        path: /usr/sbin/ufw
+      register: ufw_bin
+
+    - name: Allow new SSH port in UFW
+      community.general.ufw:
+        rule: allow
+        to_port: "{{ new_ssh_port | string }}"
+        proto: tcp
+        comment: "SSH"
+      when: ufw_bin.stat.exists
+
+    - name: Ensure old port remains allowed in UFW (e.g. for Gitea)
+      community.general.ufw:
+        rule: allow
+        to_port: "{{ old_ssh_port | string }}"
+        proto: tcp
+        comment: "Keep port {{ old_ssh_port }} open (e.g. Gitea)"
+      when:
+        - ufw_bin.stat.exists
+        - keep_old_port_in_ufw | bool
+
+    # --- SSH CONFIGURATION ---
+    - name: Configure SSH port in sshd_config
+      ansible.builtin.lineinfile:
+        path: /etc/ssh/sshd_config
+        regexp: '^#?\s*Port\s+'
+        line: "Port {{ new_ssh_port }}"
+        validate: '/usr/sbin/sshd -t -f %s'
+      notify: Restart SSH
+
+    # Debian 12/13 & Ubuntu 22.10+ may use ssh.socket, which ignores Port in sshd_config
+    # and keeps port 22 bound by systemd. Switch to ssh.service so sshd uses the new port
+    # and port 22 is freed for other services (e.g. Gitea).
+    - name: Check if ssh.socket unit exists
+      ansible.builtin.command: systemctl cat ssh.socket
+      register: ssh_socket_check
+      changed_when: false
+      failed_when: false
+
+    - name: Disable and stop ssh.socket
+      ansible.builtin.systemd:
+        name: ssh.socket
+        state: stopped
+        enabled: false
+      when: ssh_socket_check.rc == 0
+      notify: Restart SSH
+
+    - name: Enable and start traditional ssh.service
+      ansible.builtin.systemd:
+        name: ssh.service
+        state: started
+        enabled: true
+        daemon_reload: true
+
+    - name: Apply SSH restart now
+      ansible.builtin.meta: flush_handlers
+
+    # --- VERIFY NEW SSH PORT ---
+    - name: Switch Ansible connection to the new SSH port
+      ansible.builtin.set_fact:
+        ansible_port: "{{ new_ssh_port | int }}"
+
+    - name: Reset SSH connection
+      ansible.builtin.meta: reset_connection
+
+    - name: Wait for OpenSSH banner on the new port
+      ansible.builtin.wait_for:
+        host: "{{ ansible_host | default(inventory_hostname) }}"
+        port: "{{ new_ssh_port | int }}"
+        delay: 1
+        search_regex: OpenSSH
+        timeout: 30
+      delegate_to: localhost
+      become: false
+
+    - name: Verify SSH connectivity on the new port
+      ansible.builtin.wait_for_connection:
+        timeout: 30
+
+  handlers:
+    - name: Restart SSH
+      ansible.builtin.systemd:
+        name: ssh.service
+        state: restarted
